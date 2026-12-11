@@ -2742,6 +2742,7 @@ async def _create_session_resources(
                 launch_args=launch_args,
                 workspace=workspace,
                 git_branch=worktree.branch if worktree else None,
+                rollback=rollback,
             )
         else:
             conv = await asyncio.to_thread(
@@ -2805,6 +2806,7 @@ async def _copy_source_session_for_run(
     launch_args: list[str] | None,
     workspace: str | None,
     git_branch: str | None,
+    rollback: _Rollback | None = None,
 ) -> Conversation:
     """Start a run's session as a copy of the task's source session.
 
@@ -2901,7 +2903,8 @@ async def _copy_source_session_for_run(
         ) from exc
     except SourceCopyIncompleteError as exc:
         # The run never receives this copy, so its cleanup can't delete it.
-        await _discard_session(deps, exc.copy)
+        if not await _discard_session(deps, exc.copy) and rollback is not None:
+            rollback.session_left = True
         raise
     if task.host_id is not None:
         try:
@@ -2910,7 +2913,8 @@ async def _copy_source_session_for_run(
             )
         except Exception:
             # The caller never receives this session, so its cleanup can't delete it.
-            await _discard_session(deps, conv)
+            if not await _discard_session(deps, conv) and rollback is not None:
+                rollback.session_left = True
             raise
     return conv
 
