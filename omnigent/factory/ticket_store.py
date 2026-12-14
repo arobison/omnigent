@@ -1885,9 +1885,10 @@ class SqlAlchemyProjectTicketStore:
         actor: EventActor,
         edit: TicketEdit,
         lock_project: bool = False,
+        shared_project_lock: bool = False,
         check_project: Callable[[Session, Project], None] | None = None,
         latest_kind: str | None = None,
-        include_follow_up: bool = False,
+        include_follow_up: bool | Callable[[Project | None], bool] = False,
     ) -> tuple[Ticket, list[TicketEvent]] | None:
         """Apply the change *edit* chooses from the locked ticket, with its events, at once.
 
@@ -1897,13 +1898,14 @@ class SqlAlchemyProjectTicketStore:
         is read under the ticket's lock and passed too. A stage move on its own, and a
         comment that belongs to it, may use the events :data:`STAGE_MOVE_RESERVE` keeps.
         A comment that settles a session's handoffs settles them in this transaction.
-        *check_project* runs under both locks using the write session.
+        *check_project* runs under both locks using the write session. A shared project
+        lock pins policy while allowing concurrent edits of different tickets.
 
         :returns: The ticket and the events recorded, or ``None`` when the ticket (or,
             with *lock_project*, its project) is missing.
         :raises TicketEventCapError: When the ticket has no room for the events.
         """
-        if check_project is not None and not lock_project:
+        if check_project is not None and not (lock_project or shared_project_lock):
             raise ValueError("A transactional project check requires the project lock")
         key = self._ticket_key(project_id, ticket_id)
         if key is None:
@@ -1914,8 +1916,12 @@ class SqlAlchemyProjectTicketStore:
         numbers_ready = self._ticket_numbers_ready()
 
         def write(session: Session) -> tuple[Ticket, list[TicketEvent]] | None:
-            project = _lock_project(session, key[1]) if lock_project else None
-            if lock_project and project is None:
+            project = (
+                _lock_project(session, key[1], shared=not lock_project)
+                if lock_project or shared_project_lock
+                else None
+            )
+            if (lock_project or shared_project_lock) and project is None:
                 return None
             row = _ticket_row(
                 session,
@@ -1932,7 +1938,10 @@ class SqlAlchemyProjectTicketStore:
                 if latest_kind is not None
                 else None
             )
-            follow_up = self._follow_up(session, key) if include_follow_up else None
+            read_follow_up = (
+                include_follow_up(project) if callable(include_follow_up) else include_follow_up
+            )
+            follow_up = self._follow_up(session, key) if read_follow_up else None
             change = edit(
                 project,
                 _ticket(row, follow_up),
@@ -3410,8 +3419,12 @@ def _keep_filter_columns(session: Session, row: SqlProjectTicket) -> None:
     row.kind = kind if kind and kind in project_kinds(config) else None
 
 
-def _lock_project(session: Session, project_id: str) -> Project | None:
-    row = session.get(SqlProject, (current_workspace_id(), project_id), with_for_update=True)
+def _lock_project(session: Session, project_id: str, *, shared: bool = False) -> Project | None:
+    row = session.get(
+        SqlProject,
+        (current_workspace_id(), project_id),
+        with_for_update={"read": True} if shared else True,
+    )
     return project_entity(row) if row is not None else None
 
 
