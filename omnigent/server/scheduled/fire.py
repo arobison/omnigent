@@ -217,6 +217,7 @@ from omnigent.stores.conversation_store import (
     SCHEDULED_TASK_ORIGIN_LABEL_KEY,
     SCHEDULED_TASK_RUN_LABEL_KEY,
     SCHEDULED_TASK_WORKTREE_SOURCE_LABEL_KEY,
+    ConversationCreateIncompleteError,
     ConversationNotFoundError,
     muted_labels,
 )
@@ -2777,11 +2778,14 @@ async def _create_session_resources(
         if workflow is not None:
             await _start_workflow_run(deps, task, conv, workflow)
         return conv
-    except Exception:
+    except Exception as exc:
         if conv is not None:
             if not await _discard_session(deps, conv) and rollback is not None:
                 rollback.session_left = True
-        elif worktree is not None:
+        elif rollback is not None and _in_chain(exc, ConversationCreateIncompleteError):
+            # The create committed its conversation and couldn't undo it.
+            rollback.session_left = True
+        if conv is None and worktree is not None:
             from omnigent.server.routes._sessions.helpers import (
                 _remove_session_worktree_best_effort,
             )
@@ -3328,6 +3332,18 @@ _THROTTLED_START_ERROR = (
     "a service the run needs was too busy to start it (throttled); "
     "the run starts again once it can"
 )
+
+
+def _in_chain(exc: BaseException, kind: type[BaseException]) -> bool:
+    """Whether *exc*, or an error it was raised from or while handling, is a *kind*."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, kind):
+            return True
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _is_dependency_throttle(
