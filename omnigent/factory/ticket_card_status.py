@@ -7,7 +7,7 @@ Unavailable link totals are null, distinct from a known count of zero.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -16,7 +16,10 @@ from omnigent.db.utils import now_epoch
 from omnigent.entities import Conversation, ResolvedAccess
 from omnigent.factory.access import FactoryAccess, FactoryCaller
 from omnigent.factory.asks import needs_human, open_ask
+from omnigent.factory.project_settings import factory_settings
 from omnigent.factory.runtime import FactoryRuntime
+from omnigent.factory.sign_off_config import sign_off_list
+from omnigent.factory.signoffs import GATE_LABELS, sign_off_policy
 from omnigent.factory.ticket_store import CARD_AGENTS_TOTAL_MAX, CARD_SESSIONS_MAX, parse_id
 from omnigent.server.auth import LEVEL_READ, RESERVED_USER_PUBLIC, effective_admin
 from omnigent.server.permissions import project_session_levels, resolved_allows
@@ -68,10 +71,17 @@ def _readable(
     return readable
 
 
-def _wait(row: dict[str, Any], ask: dict[str, Any] | None) -> dict[str, Any] | None:
+def _wait(
+    row: dict[str, Any],
+    ask: dict[str, Any] | None,
+    *,
+    sign_offs: Collection[str] = GATE_LABELS,
+) -> dict[str, Any] | None:
     if ask is not None:
         reason = ask["reason"]
-        kind = "person" if reason == "question" else "sign_off"
+        kind = (
+            "person" if reason == "question" else "sign_off" if reason in sign_offs else "unknown"
+        )
         return {
             "kind": kind,
             "reason": reason,
@@ -261,6 +271,8 @@ def enrich_ticket_page(
     rows = page["data"]
     if not rows:
         return page
+    settings = factory_settings(caller.project.config)
+    sign_off_keys = {entry.id for entry in sign_off_list(sign_off_policy(settings))}
     now = now_epoch()
     ticket_ids = [row["id"] for row in rows]
     asks = factory.tickets.card_asks(
@@ -281,11 +293,12 @@ def enrich_ticket_page(
             asks.get(row["id"]),
             requested_by=row["requested_by"],
             owner=caller.project.user_id,
+            settings=settings,
         )
         row["ask"] = ask.view() if ask is not None else None
         row["card_status"] = {
             "observed_at": now,
-            "wait": _wait(row, row["ask"]),
+            "wait": _wait(row, row["ask"], sign_offs=sign_off_keys),
             "agents": [
                 _agent(
                     session_id,
