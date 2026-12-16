@@ -13,6 +13,7 @@ import pytest
 
 from omnigent.harnesses.devin_native import hook
 from omnigent.harnesses.devin_native.questions import answered_question_input, question_payload
+from omnigent.native import native_policy_hook
 
 _COLOR = "Which color should the demo use?"
 _FEATURES = "Which features should the demo include?"
@@ -66,7 +67,7 @@ def _http(monkeypatch: pytest.MonkeyPatch, responses: list[object]) -> list[http
         return httpx.Response(200, json=result)
 
     monkeypatch.setattr(
-        hook.httpx,
+        httpx,
         "Client",
         lambda **kwargs: client(transport=httpx.MockTransport(respond), **kwargs),
     )
@@ -218,7 +219,7 @@ def test_auth_refresh_reuses_question_id(monkeypatch: pytest.MonkeyPatch) -> Non
         [httpx.Response(401), {"action": "accept", "content": {_COLOR: "Green"}}],
     )
     refresh = Mock(return_value={"Authorization": "Bearer refreshed"})
-    monkeypatch.setattr(hook, "policy_hook_reauth", lambda *_: refresh)
+    monkeypatch.setattr(native_policy_hook, "policy_hook_reauth", lambda *_: refresh)
     assert _mirror()["hookSpecificOutput"]["permissionDecision"] == "allow"
     assert len(requests) == 2
     assert (

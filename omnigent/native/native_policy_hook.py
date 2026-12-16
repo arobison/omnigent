@@ -972,3 +972,63 @@ def post_evaluate_with_retry(
         # Two-step backoff; not worth a retry library in this dependency-light hook.
         time.sleep(retry_delay_s)
         backoff_s = min(backoff_s * 2, _EVALUATE_POLICY_RETRY_MAX_BACKOFF_S)
+
+
+def post_hook_elicitation(
+    body: Mapping[str, object],
+    *,
+    server_url: str,
+    session_id: str,
+    endpoint: str,
+    label: str,
+    read_timeout_s: float,
+    connect_timeout_s: float,
+) -> dict[str, object] | None:
+    """POST a native hook's approval or question and wait for the web answer.
+
+    Refreshes expired auth once. Returns ``None`` when the server timed out
+    waiting for a person (empty body) or could not be reached, so the caller
+    falls back to the harness's own terminal prompt.
+
+    :param body: JSON body for ``/v1/sessions/{id}/hooks/{endpoint}``.
+    :param server_url: Omnigent server base URL.
+    :param session_id: Omnigent session id.
+    :param endpoint: Hook route suffix, e.g. ``"permission-request"``.
+    :param label: Harness name for stderr diagnostics, e.g. ``"devin"``.
+    :param read_timeout_s: How long to wait for the web answer.
+    :param connect_timeout_s: How long to wait to connect.
+    :returns: The JSON object the server returned, or ``None``.
+    """
+    url = f"{server_url.rstrip('/')}/v1/sessions/{session_id}/hooks/{endpoint}"
+    timeout = httpx.Timeout(read_timeout_s, connect=connect_timeout_s)
+    headers = policy_hook_request_headers()
+    reauth = policy_hook_reauth(server_url, headers)
+    trust_env = not is_loopback_url(url)
+    try:
+        for attempt in range(2):
+            with httpx.Client(headers=headers, timeout=timeout, trust_env=trust_env) as client:
+                response = client.post(url, json=dict(body))
+                if attempt == 0 and _is_login_redirect_or_unauthorized(response):
+                    refreshed = reauth()
+                    if refreshed:
+                        headers = refreshed
+                        print(
+                            f"omnigent {label} {endpoint} hook: Omnigent auth "
+                            "expired; re-minted token and retrying",
+                            file=sys.stderr,
+                        )
+                        continue
+                response.raise_for_status()
+                if not response.content:
+                    return None
+                result = response.json()
+                break
+        else:  # pragma: no cover - the loop always breaks or returns
+            return None
+    except (httpx.HTTPError, ValueError) as exc:
+        print(
+            f"omnigent {label} {endpoint} hook: {exc}; deferring to the {label} prompt",
+            file=sys.stderr,
+        )
+        return None
+    return result if isinstance(result, dict) else None

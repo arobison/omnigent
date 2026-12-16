@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 import click
+import httpx
 import pytest
 
 from omnigent.harnesses.devin_native import bridge as bridge_module
@@ -1179,7 +1180,7 @@ def test_mirror_permission_request_bypasses_proxy_only_for_loopback(
                 request=httpx.Request("POST", url),
             )
 
-    monkeypatch.setattr(devin_hook.httpx, "Client", _Client)
+    monkeypatch.setattr(httpx, "Client", _Client)
     monkeypatch.setenv("_OMNIGENT_AUTH_HEADERS", json.dumps({"Authorization": "Bearer token"}))
     monkeypatch.setattr(
         "omnigent.runner._entry._make_auth_token_factory",
@@ -1248,7 +1249,7 @@ class TestPermissionRequestReauth:
                     return httpx.Response(status, text=str(headers_or_text), request=req)
                 raise AssertionError(f"unexpected scripted response {spec!r}")
 
-        monkeypatch.setattr(devin_hook.httpx, "Client", _ScriptedClient)
+        monkeypatch.setattr(httpx, "Client", _ScriptedClient)
         monkeypatch.setenv(
             "_OMNIGENT_AUTH_HEADERS",
             json.dumps({"Authorization": "Bearer stale", "X-Databricks-Org-Id": "o1"}),

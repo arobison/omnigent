@@ -315,6 +315,48 @@ async def test_permission_request_hook_preserves_native_verdict(
     }
 
 
+@pytest.mark.parametrize("action", ["accept", "decline"])
+async def test_copilot_permission_request_hook_round_trip(
+    client: httpx.AsyncClient, action: str
+) -> None:
+    """Copilot's approval hook gets a GitHub Copilot card and the web verdict."""
+    agent = await create_test_agent(
+        client,
+        "test-permission-copilot",
+        executor={"type": "omnigent", "config": {"harness": "copilot-native"}},
+    )
+    session_id = await _create_session(client, agent["id"])
+    elicitation_id = "elicit_copilot_" + "0" * 32
+    payload = {
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "bash",
+        "tool_input": {"command": "ls"},
+        "_omnigent_elicitation_id": elicitation_id,
+    }
+    collector = await start_session_stream_collector(session_id)
+    try:
+        hook_task = asyncio.create_task(
+            client.post(f"/v1/sessions/{session_id}/hooks/permission-request", json=payload)
+        )
+        event = await collector.next_event()
+        while event["type"] != "response.elicitation_request":
+            event = await collector.next_event()
+    finally:
+        await collector.stop()
+    assert event["elicitation_id"] == elicitation_id
+    assert event["params"]["message"] == "GitHub Copilot wants to call **bash**"
+    assert event["params"]["policy_name"] == "copilot_native_permission"
+    verdict = await _post_approval(
+        client, session_id, elicitation_id, action, {"feedback": "Not now"}
+    )
+    assert verdict.status_code == 202, verdict.text
+    resp = await hook_task
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["hookSpecificOutput"]["decision"] == (
+        {"behavior": "allow"} if action == "accept" else {"behavior": "deny", "message": "Not now"}
+    )
+
+
 @pytest.mark.parametrize(
     ("harness", "labels", "override", "hook_vendor"),
     [
@@ -329,6 +371,8 @@ async def test_permission_request_hook_preserves_native_verdict(
         ("devin-native", {}, None, "kimi"),
         ("claude-native", {}, None, "devin"),
         ("codex-native", {}, None, "devin"),
+        ("copilot-native", {}, None, "claude"),
+        ("claude-native", {}, None, "copilot"),
     ],
 )
 async def test_permission_request_hook_rejects_mismatched_native_harness(
