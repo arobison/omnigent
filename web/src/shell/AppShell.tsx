@@ -196,12 +196,13 @@ import {
 import { LEAD_IDENTITY_ID } from "@/lib/factoryApi";
 import { apiRoleId } from "@/projectHome/factoryTicketLabels";
 import { MobileHeaderControlsProvider } from "./MobileHeaderControlsSlot";
-import type {
-  FilePosition,
-  OpenFileOptions,
-  FileNavigationGuard,
-  PullRequestsTarget,
-  ShowPullRequestsOptions,
+import {
+  pendingWorkspaceRoot,
+  type FilePosition,
+  type OpenFileOptions,
+  type FileNavigationGuard,
+  type PullRequestsTarget,
+  type ShowPullRequestsOptions,
 } from "./FileViewerContext";
 import { revealFolderInFilesPanel } from "./FilesPanel";
 import { selectPullRequestInPanel } from "./PullRequestPanel";
@@ -1161,6 +1162,7 @@ function AppShellImpl() {
     agentTerminal,
     openTerminals,
     environmentQuery,
+    canBrowseWorkspace,
     showFilesPanel,
     changedCount,
     changedFiles,
@@ -3333,6 +3335,10 @@ function AppShellImpl() {
       conversationId,
       workspaceRoot,
       workspaceHome,
+      pendingWorkspaceRoot: pendingWorkspaceRoot(
+        environmentQuery.data,
+        canBrowseWorkspace ? activeSession?.workspace : null,
+      ),
       sandboxResumable: activeSession?.hostResumable ?? false,
       sessionHostId: activeSession?.hostId ?? null,
     }),
@@ -3349,6 +3355,9 @@ function AppShellImpl() {
       conversationId,
       workspaceRoot,
       workspaceHome,
+      environmentQuery.data,
+      canBrowseWorkspace,
+      activeSession?.workspace,
       activeSession?.hostResumable,
       activeSession?.hostId,
     ],
