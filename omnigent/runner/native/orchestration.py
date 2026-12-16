@@ -5134,8 +5134,9 @@ async def _auto_create_copilot_terminal(
     copilot's ``$COPILOT_HOME/session-state/<id>/events.jsonl`` (see
     :mod:`omnigent.harnesses.copilot_native.forwarder`). Mirrors
     :func:`_auto_create_qwen_terminal`, minus the input-file bridge and the
-    approval/compaction mirrors (approval stays in-pane in v1; compaction rides
-    the same event stream and is folded into the forwarder).
+    compaction mirror (compaction rides the same event stream and is folded
+    into the forwarder). Tool approvals reach the web UI through a
+    ``permissionRequest`` hook plugin.
 
     :param session_id: Session/conversation identifier.
     :param resource_registry: Session resource registry for launching the terminal.
@@ -5227,10 +5228,33 @@ async def _auto_create_copilot_terminal(
         else:
             mcp_args = ["--additional-mcp-config", f"@{mcp_config}"]
 
+    # Tool approvals go to the web UI through a session-only plugin whose
+    # permissionRequest hook waits for the card's answer. Without it (or with
+    # no answer) Copilot's own terminal prompt stays in charge.
+    approval_args: list[str] = []
+    if server_client is not None:
+        from omnigent.harnesses.copilot_native.bridge import write_approval_plugin
+
+        approval_server_url = _required_runner_env("RUNNER_SERVER_URL")
+        try:
+            plugin_dir = await _write_native_policy_hook(
+                lambda: write_approval_plugin(
+                    bridge_dir, server_url=approval_server_url, session_id=session_id
+                )
+            )
+        except (OSError, RuntimeError):
+            _logger.warning(
+                "copilot-native: could not write the approval hook; approvals stay "
+                "in the terminal for session %s.",
+                session_id,
+                exc_info=True,
+            )
+        else:
+            approval_args = ["--plugin-dir", str(plugin_dir)]
+
     # Any user ``terminal_launch_args`` (e.g. ``--model <id>``,
     # ``--reasoning-effort high``) precede the bridge flags and win over the
-    # model and effort picked for the session. Approval stays the default
-    # in-terminal prompt (the embedded pane shows it).
+    # model and effort picked for the session.
     from omnigent.harnesses.copilot_native.main import copilot_model_effort_args
 
     user_launch_args = launch_config.terminal_launch_args or []
@@ -5243,6 +5267,7 @@ async def _auto_create_copilot_terminal(
         ),
         *resume_args,
         *mcp_args,
+        *approval_args,
     ]
     # Inherit the agent's os_env so its declared sandbox (e.g. ``type: none``),
     # egress_rules and env_passthrough are honoured.

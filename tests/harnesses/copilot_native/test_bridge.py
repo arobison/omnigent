@@ -92,6 +92,28 @@ def test_secure_bridge_dir_rejects_group_access(
         bridge.prepare_bridge_files(bridge_dir)
 
 
+def test_write_approval_plugin(bridge_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import omnigent.native.native_policy_hook as native_policy_hook
+
+    monkeypatch.setattr(
+        native_policy_hook,
+        "policy_hook_wrapper_script",
+        lambda server_url, session_id, entry: f"#!/bin/sh\n# {server_url} {session_id} {entry}\n",
+    )
+    plugin_dir = bridge.write_approval_plugin(
+        bridge_dir, server_url="https://example.test", session_id="conv_1"
+    )
+    assert json.loads((plugin_dir / "plugin.json").read_text())["name"] == "omnigent-approvals"
+    hooks = json.loads((plugin_dir / "hooks.json").read_text())
+    (entry,) = hooks["hooks"]["permissionRequest"]
+    assert hooks["version"] == 1
+    assert entry["timeoutSec"] == bridge.APPROVAL_HOOK_TIMEOUT_S
+    wrapper = Path(entry["bash"])
+    assert wrapper.parent == bridge_dir
+    assert wrapper.stat().st_mode & 0o777 == 0o700
+    assert "https://example.test conv_1" in wrapper.read_text()
+
+
 # ---------------------------------------------------------------------------
 # MCP config files
 # ---------------------------------------------------------------------------

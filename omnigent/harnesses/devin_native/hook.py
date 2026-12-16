@@ -34,19 +34,16 @@ import secrets
 import sys
 from pathlib import Path
 
-import httpx
-
 from omnigent.harnesses.devin_native.questions import answered_question_input, question_payload
 from omnigent.native.native_policy_hook import (
     TOOL_FAILED_PAYLOAD_KEY,
-    _is_login_redirect_or_unauthorized,
     evaluation_response_to_hook_output,
     fail_closed_hook_output,
     hook_payload_to_evaluation_request,
-    is_loopback_url,
     policy_hook_reauth,
     policy_hook_request_headers,
     post_evaluate_with_retry,
+    post_hook_elicitation,
 )
 from omnigent.util.json_types import JsonObject as _JsonObject
 
@@ -193,44 +190,15 @@ def _post_elicitation(
     endpoint: str,
 ) -> _JsonObject | None:
     """Wait for a web answer, refreshing expired auth once; defer on failure."""
-    url = f"{server_url.rstrip('/')}/v1/sessions/{session_id}/hooks/{endpoint}"
-    timeout = httpx.Timeout(_PERMISSION_READ_TIMEOUT_S, connect=_PERMISSION_CONNECT_TIMEOUT_S)
-    headers = policy_hook_request_headers()
-    reauth = policy_hook_reauth(server_url, headers)
-    trust_env = not is_loopback_url(url)
-    try:
-        for attempt in range(2):
-            with httpx.Client(
-                headers=headers,
-                timeout=timeout,
-                trust_env=trust_env,
-            ) as client:
-                response = client.post(url, json=body)
-                if attempt == 0 and _is_login_redirect_or_unauthorized(response):
-                    refreshed = reauth()
-                    if refreshed:
-                        headers = refreshed
-                        print(
-                            f"omnigent devin {endpoint} hook: Omnigent auth "
-                            "expired; re-minted token and retrying",
-                            file=sys.stderr,
-                        )
-                        continue
-                response.raise_for_status()
-                if not response.content:
-                    # Endpoint timed out waiting for a human — defer to the TUI.
-                    return None
-                result = response.json()
-                break
-        else:  # pragma: no cover — the loop always breaks or returns
-            return None
-    except (httpx.HTTPError, ValueError) as exc:
-        print(
-            f"omnigent devin {endpoint} hook: {exc}; deferring to the Devin prompt",
-            file=sys.stderr,
-        )
-        return None
-    return result if isinstance(result, dict) else None
+    return post_hook_elicitation(
+        body,
+        server_url=server_url,
+        session_id=session_id,
+        endpoint=endpoint,
+        label="devin",
+        read_timeout_s=_PERMISSION_READ_TIMEOUT_S,
+        connect_timeout_s=_PERMISSION_CONNECT_TIMEOUT_S,
+    )
 
 
 def _mirror_permission_request(
