@@ -183,7 +183,7 @@ from omnigent.server.bundles import (
 )
 from omnigent.server.creation_logging import creation_metadata, creation_stage, session_created
 from omnigent.server.failed_status_diagnostics import failed_status_intake_attributes
-from omnigent.server.feature_flags import Feature
+from omnigent.server.feature_flags import Feature, native_usage_report_overlap_enabled
 from omnigent.server.host_registry import HostConnection, HostRegistry, RunnerExitReports
 from omnigent.server.managed_hosts import (
     MANAGED_REPO_LABEL_KEY,
@@ -2392,6 +2392,27 @@ def _subagent_costs_from_report(data: dict[str, Any]) -> dict[str, float]:
     return costs
 
 
+def _validate_native_cumulative_usage(data: dict[str, Any]) -> None:
+    """Raise the 400 for a malformed cumulative field, before anything is written.
+
+    The one place these checks live: :func:`_persist_native_cumulative_usage` runs them first, and
+    the overlapped path runs them before either write.
+
+    :param data: The ``external_session_usage`` event ``data`` dict.
+    :raises OmnigentError: When a cumulative field or ``cost_complete`` has the wrong type.
+    """
+    for key, numeric in (
+        ("cumulative_cost_usd", True),
+        ("policy_cost_usd", True),
+        ("cumulative_input_tokens", False),
+        ("cumulative_output_tokens", False),
+        ("cumulative_cache_read_input_tokens", False),
+    ):
+        _coerce_cumulative_field(data, key, numeric=numeric)
+    if "cost_complete" in data and type(data["cost_complete"]) is not bool:
+        raise OmnigentError("cost_complete must be a bool", code=ErrorCode.INVALID_INPUT)
+
+
 def _persist_native_cumulative_usage(
     session_id: str,
     data: dict[str, Any],
@@ -2462,6 +2483,7 @@ def _persist_native_cumulative_usage(
         cumulative field was present.
     :raises OmnigentError: When a cumulative field is the wrong type.
     """
+    _validate_native_cumulative_usage(data)
     cost = _coerce_cumulative_field(data, "cumulative_cost_usd", numeric=True)
     policy_cost = _coerce_cumulative_field(data, "policy_cost_usd", numeric=True)
     cin = _coerce_cumulative_field(data, "cumulative_input_tokens", numeric=False)
@@ -2717,16 +2739,42 @@ async def _persist_external_session_usage(
             code=ErrorCode.INVALID_INPUT,
         )
 
+    label_updates: dict[str, str] = {}
+    if raw_tokens is not None:
+        label_updates[_LAST_CONTEXT_TOKENS_LABEL_KEY] = str(raw_tokens)
+    if raw_window is not None:
+        label_updates[_LAST_CONTEXT_WINDOW_LABEL_KEY] = str(raw_window)
     # Native harnesses report cumulative cost / tokens (SET semantics) — distinct
     # from the Omnigent relay's per-response accumulation. Persist this session's
     # own cumulative usage (its priced own-cost return is unused — the badge shows
-    # the subtree total computed below, not own cost).
-    await asyncio.to_thread(
-        _persist_native_cumulative_usage,
-        session_id,
-        body.data,
-        conversation_store,
-    )
+    # the subtree total computed below, not own cost). Usage and labels commit
+    # independently; labels may persist if usage fails. With the overlap flag on, a
+    # report carrying both writes them at once.
+    if has_cumulative and label_updates and native_usage_report_overlap_enabled():
+        # A malformed report is refused before either write, as when they ran in turn.
+        _validate_native_cumulative_usage(body.data)
+        outcomes = await asyncio.gather(
+            asyncio.to_thread(
+                _persist_native_cumulative_usage, session_id, body.data, conversation_store
+            ),
+            asyncio.to_thread(conversation_store.set_labels, session_id, label_updates),
+            return_exceptions=True,
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
+    else:
+        await asyncio.to_thread(
+            _persist_native_cumulative_usage,
+            session_id,
+            body.data,
+            conversation_store,
+        )
+        await asyncio.to_thread(
+            conversation_store.set_labels,
+            session_id,
+            label_updates,
+        )
     _n_in = body.data.get("cumulative_input_tokens")
     _n_out = body.data.get("cumulative_output_tokens")
     _n_cost = body.data.get("cumulative_cost_usd")
@@ -2748,16 +2796,6 @@ async def _persist_external_session_usage(
                 model=_n_model,
             )
         )
-    label_updates: dict[str, str] = {}
-    if raw_tokens is not None:
-        label_updates[_LAST_CONTEXT_TOKENS_LABEL_KEY] = str(raw_tokens)
-    if raw_window is not None:
-        label_updates[_LAST_CONTEXT_WINDOW_LABEL_KEY] = str(raw_window)
-    await asyncio.to_thread(
-        conversation_store.set_labels,
-        session_id,
-        label_updates,
-    )
     if not has_cumulative:
         # A context-only report persists no usage, so no subtree total moved:
         # publish its context fields and let every badge keep its cost.
