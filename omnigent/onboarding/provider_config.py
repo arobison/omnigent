@@ -1188,6 +1188,51 @@ _COPILOT_DEFAULT_MODELS = dict(
 )
 
 
+_shared_copilot_token_warned = False
+
+
+def copilot_github_token(token_ref: str | None) -> str | None:
+    """Resolve the GitHub token the Copilot proxy sends upstream.
+
+    In a managed sandbox the session owner's own token comes first, so each user
+    is billed to their own Copilot seat. Otherwise, or when the owner hasn't
+    linked GitHub: *token_ref*, then the ``COPILOT_GITHUB_TOKEN`` / ``GH_TOKEN``
+    / ``GITHUB_TOKEN`` env vars, the ``copilot:`` config block, and
+    ``gh auth token``.
+
+    :param token_ref: The entry's ``github_token_ref``, e.g.
+        ``"env:COPILOT_GITHUB_TOKEN"``; ``None`` when unset.
+    :returns: The token, or ``None`` when none is available.
+    """
+    global _shared_copilot_token_warned
+    from omnigent.git_credential_github import read_host_gh_token
+    from omnigent.host.identity_env import in_managed_sandbox
+    from omnigent.onboarding.copilot_auth import (
+        COPILOT_TOKEN_ENV_VARS,
+        gh_cli_github_token,
+        resolve_copilot_github_token,
+    )
+
+    owner_token = read_host_gh_token()
+    if owner_token:
+        return owner_token
+    if in_managed_sandbox() and not _shared_copilot_token_warned:
+        _shared_copilot_token_warned = True
+        _logger.warning(
+            "The session owner has not connected GitHub; Copilot requests use the "
+            "sandbox's shared token, if one is configured."
+        )
+    if token_ref:
+        try:
+            return resolve_secret(token_ref)
+        except OmnigentError:
+            return None
+    for var in COPILOT_TOKEN_ENV_VARS:
+        if os.environ.get(var):
+            return os.environ[var]
+    return resolve_copilot_github_token() or gh_cli_github_token()
+
+
 def _copilot_provider_as_gateway(name: str, raw: dict[str, object]) -> dict[str, object]:
     """Rewrite a ``kind: copilot`` entry into a ``gateway`` entry on the local Copilot proxy.
 
@@ -1196,11 +1241,10 @@ def _copilot_provider_as_gateway(name: str, raw: dict[str, object]) -> dict[str,
     harness consuming gateway entries works unchanged. The GitHub token never
     leaves the proxy; the harness only gets the proxy's nonce.
 
-    Optional fields: ``github_token_ref`` / ``github_token`` (else the ambient
-    ``COPILOT_GITHUB_TOKEN`` / ``GH_TOKEN`` / ``GITHUB_TOKEN`` env var, the
-    ``copilot:`` config block, or ``gh auth token``) and ``models`` (``default``
-    plus tier keys; applied to the anthropic family, with ``openai_model`` for
-    the openai family).
+    Optional fields: ``github_token_ref`` / ``github_token`` (see
+    :func:`copilot_github_token` for the lookup order) and ``models``
+    (``default`` plus tier keys; applied to the anthropic family, with
+    ``openai_model`` for the openai family).
 
     :param name: Provider name, for error messages.
     :param raw: The raw ``kind: copilot`` mapping.
@@ -1215,24 +1259,7 @@ def _copilot_provider_as_gateway(name: str, raw: dict[str, object]) -> dict[str,
             code=ErrorCode.INVALID_INPUT,
         )
 
-    def token_provider() -> str | None:
-        from omnigent.onboarding.copilot_auth import (
-            COPILOT_TOKEN_ENV_VARS,
-            gh_cli_github_token,
-            resolve_copilot_github_token,
-        )
-
-        if token_ref:
-            try:
-                return resolve_secret(token_ref)
-            except OmnigentError:
-                return None
-        for var in COPILOT_TOKEN_ENV_VARS:
-            if os.environ.get(var):
-                return os.environ[var]
-        return resolve_copilot_github_token() or gh_cli_github_token()
-
-    handle = ensure_copilot_proxy(token_provider)
+    handle = ensure_copilot_proxy(lambda: copilot_github_token(token_ref))
     models_raw = raw.get("models")
     anthropic_models = {
         "default": _COPILOT_DEFAULT_MODELS[ANTHROPIC_FAMILY],

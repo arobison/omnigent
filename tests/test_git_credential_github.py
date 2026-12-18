@@ -298,6 +298,8 @@ def test_configure_host_gh_writes_hosts_yml(monkeypatch: pytest.MonkeyPatch, tmp
     }
     # The credential file is owner-only (0600) — never a world-readable window.
     assert (hosts_path.stat().st_mode & 0o777) == 0o600
+    # Runners read the same token back (they don't hold the launch token).
+    assert h.read_host_gh_token() == "gho_user"
 
 
 def test_configure_host_gh_preserves_other_hosts(
@@ -332,6 +334,20 @@ def test_configure_host_gh_noop_when_not_connected(
     monkeypatch.setattr(h, "_fetch", lambda *a, **k: {"connected": False})
     assert h.configure_host_gh("http://srv", "host1") is False
     assert not (tmp_path / "gh" / "hosts.yml").exists()
+    assert h.read_host_gh_token() is None
+
+
+def test_read_host_gh_token_ignores_hosts_yml_outside_sandbox(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # A local host's hosts.yml is the developer's own login, not a session owner's.
+    gh_dir = tmp_path / "gh"
+    gh_dir.mkdir()
+    (gh_dir / "hosts.yml").write_text("github.com:\n    oauth_token: gho_dev\n")
+    monkeypatch.setenv("GH_CONFIG_DIR", str(gh_dir))
+    assert h.read_host_gh_token() == "gho_dev"
+    monkeypatch.delenv("IS_SANDBOX", raising=False)
+    assert h.read_host_gh_token() is None
 
 
 def test_configure_host_gh_noop_without_token(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

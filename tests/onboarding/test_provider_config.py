@@ -1130,3 +1130,35 @@ def test_provider_credential_env_vars_collects_copilot_token_ref() -> None:
 
     config = {"providers": {"copilot": {"kind": "copilot", "github_token_ref": "env:MY_PAT"}}}
     assert "MY_PAT" in provider_credential_env_vars(config)
+
+
+@pytest.mark.parametrize(
+    ("in_sandbox", "owner_linked", "expected"),
+    [
+        (True, True, "gho_owner"),
+        (True, False, "github_pat_shared"),
+        (False, True, "github_pat_shared"),
+    ],
+)
+def test_copilot_github_token_prefers_sandbox_owner(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    in_sandbox: bool,
+    owner_linked: bool,
+    expected: str,
+) -> None:
+    """In a managed sandbox the owner's brokered token beats the shared one."""
+    from omnigent.onboarding.provider_config import copilot_github_token
+
+    gh_dir = tmp_path / "gh"
+    gh_dir.mkdir()
+    if owner_linked:
+        (gh_dir / "hosts.yml").write_text("github.com:\n    oauth_token: gho_owner\n")
+    monkeypatch.setenv("GH_CONFIG_DIR", str(gh_dir))
+    monkeypatch.setenv("SHARED_COPILOT_PAT", "github_pat_shared")
+    if in_sandbox:
+        monkeypatch.setenv("IS_SANDBOX", "1")
+    else:
+        monkeypatch.delenv("IS_SANDBOX", raising=False)
+
+    assert copilot_github_token("env:SHARED_COPILOT_PAT") == expected
