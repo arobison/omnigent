@@ -147,6 +147,7 @@ resource's hosts:
       resources: [my-foundry]          # Foundry resource names
       apis: [openai]                   # default; add anthropic for Claude
       identity: system                 # or a user-assigned identity's ARM resource id
+      expose_identity: false           # default: code in the sandbox can't get its token
 ```
 
 | `apis` entry | Routes that get a token | Hosts | Role for the group identity |
@@ -183,10 +184,11 @@ replaces. For example, an OpenAI-compatible gateway entry:
           api_key: placeholder-replaced-by-egress
 ```
 
-The proxy keeps the token out of the sandbox's environment and its requests, but
-code in the sandbox can still ask the platform's identity endpoint for a token
-of the same identity. Scope the role to the one Foundry resource, so the token
-reaches nothing else.
+By default each sandbox is also created with that identity unavailable inside
+it (`identitySettings` with lifecycle `none`): the platform's identity endpoint
+refuses code in the sandbox, while the egress proxy still adds the token. Set
+`expose_identity: true` only if code in the sandbox must sign in with the same
+identity itself. Either way, scope the role to the one Foundry resource.
 
 ## Verify
 
@@ -206,7 +208,7 @@ To check `foundry_access` on its own, without a server, run
 `python -m tests.e2e.integrations.deploy.aca.e2e_foundry_access --resource
 my-foundry --deployment <chat deployment>`. It creates a sandbox with the rules,
 calls the resource with a placeholder key, and checks that an unlisted route is
-refused.
+refused and that code in the sandbox cannot get the identity's token.
 
 ## Troubleshooting
 

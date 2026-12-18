@@ -9,9 +9,10 @@ sandbox sends a placeholder credential, which the proxy replaces.
 
 The group identity needs a data-plane role on the Foundry resource:
 ``Cognitive Services OpenAI User`` for the ``openai`` routes and
-``Cognitive Services User`` for the ``anthropic`` route. Code in a sandbox can
-still ask the platform's identity endpoint for the same token, so the role
-scope, not the proxy, bounds what that code can reach.
+``Cognitive Services User`` for the ``anthropic`` route. Unless
+``expose_identity`` is set, the sandbox is also created with that identity
+unavailable inside it, so code in the sandbox cannot mint the token itself; the
+egress proxy still can.
 """
 
 from __future__ import annotations
@@ -95,6 +96,8 @@ class AcaFoundryAccessConfig(BaseModel):
         (Responses, Chat Completions, Models on ``/openai/v1``) by default.
     :param identity: ``"system"`` for the sandbox group's system-assigned
         identity, or the ARM resource id of a user-assigned identity on the group.
+    :param expose_identity: Leave the identity available inside the sandbox,
+        for code there that signs in with it directly.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -102,6 +105,7 @@ class AcaFoundryAccessConfig(BaseModel):
     resources: tuple[_ResourceName, ...] = Field(min_length=1)
     apis: tuple[FoundryApi, ...] = Field(default=("openai",), min_length=1)
     identity: _IdentityRef = SYSTEM_IDENTITY
+    expose_identity: bool = False
 
 
 def _identity_ref(config: AcaFoundryAccessConfig, audience: str) -> dict[str, str]:
@@ -160,6 +164,19 @@ def foundry_egress_rules(config: AcaFoundryAccessConfig) -> list[dict[str, Any]]
                 )
     rules.extend({"match": {"host": host}, "action": {"type": "Deny"}} for host in hosts)
     return [{"name": f"{RULE_NAME_PREFIX}{index}", **rule} for index, rule in enumerate(rules, 1)]
+
+
+def foundry_identity_settings(config: AcaFoundryAccessConfig) -> list[dict[str, str]] | None:
+    """
+    Build the sandbox ``identitySettings`` that hide the injecting identity.
+
+    :param config: The ``foundry_access`` settings.
+    :returns: A setting that makes the identity unavailable inside the sandbox,
+        or ``None`` when ``expose_identity`` keeps the platform default.
+    """
+    if config.expose_identity:
+        return None
+    return [{"identity": config.identity, "lifecycle": "none"}]
 
 
 def merge_foundry_egress(

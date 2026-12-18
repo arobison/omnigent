@@ -260,7 +260,9 @@ def test_foundry_access_rules_go_ahead_of_the_configured_egress_policy() -> None
     launcher.prepare()
     sandbox_id = launcher.provision("managed-1")
 
-    policy = plane.sandboxes[sandbox_id]["body"]["egressPolicy"]
+    body = plane.sandboxes[sandbox_id]["body"]
+    assert body["identitySettings"] == [{"identity": "system", "lifecycle": "none"}]
+    policy = body["egressPolicy"]
     assert policy["defaultAction"] == "Deny"
     assert policy["rules"] == [
         *foundry_egress_rules(launcher._config.foundry_access),  # type: ignore[arg-type]

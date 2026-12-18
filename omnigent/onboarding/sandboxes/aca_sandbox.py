@@ -49,6 +49,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from omnigent.host.identity import HOST_ID_ENV_VAR, HOST_NAME_ENV_VAR, HOST_TOKEN_ENV_VAR
 from omnigent.onboarding.sandboxes.aca_foundry_egress import (
     AcaFoundryAccessConfig,
+    foundry_identity_settings,
     merge_foundry_egress,
 )
 from omnigent.onboarding.sandboxes.base import (
@@ -169,7 +170,8 @@ class AcaSandboxConfig(BaseModel):
     :param env: Server environment variable names copied into each sandbox.
     :param egress_policy: Raw ``egressPolicy`` object passed to sandbox create.
     :param foundry_access: Keyless Microsoft Foundry access: egress rules that
-        add the group's managed-identity token on Foundry inference routes.
+        add the group's managed-identity token on Foundry inference routes, and
+        the identity hidden from code in the sandbox.
     :param vnet_connection: Name of the sandbox group's VNet connection.
     """
 
@@ -635,6 +637,10 @@ class AcaSandboxLauncher(ExecModelHostLauncher):
         egress_policy = self._egress_policy()
         if egress_policy is not None:
             body["egressPolicy"] = egress_policy
+        if self._config.foundry_access is not None:
+            identity_settings = foundry_identity_settings(self._config.foundry_access)
+            if identity_settings is not None:
+                body["identitySettings"] = identity_settings
         if self._config.vnet_connection:
             body["vnetConnectionName"] = self._config.vnet_connection
         click.echo(f"▸ Creating ACA sandbox for '{name}'")

@@ -7,6 +7,7 @@ import pytest
 from omnigent.onboarding.sandboxes.aca_foundry_egress import (
     AcaFoundryAccessConfig,
     foundry_egress_rules,
+    foundry_identity_settings,
     merge_foundry_egress,
 )
 
@@ -83,6 +84,17 @@ def test_anthropic_route_uses_the_foundry_audience_and_a_user_assigned_identity(
         "identityResourceId": _UAMI,
     }
     assert [rule["match"] for rule in rules[1:]] == [{"host": "res.services.ai.azure.com"}]
+
+
+def test_the_injecting_identity_is_hidden_from_the_sandbox_unless_exposed() -> None:
+    assert foundry_identity_settings(AcaFoundryAccessConfig(resources=("res",))) == [
+        {"identity": "system", "lifecycle": "none"}
+    ]
+    assert foundry_identity_settings(
+        AcaFoundryAccessConfig(resources=("res",), identity=_UAMI)
+    ) == [{"identity": _UAMI, "lifecycle": "none"}]
+    exposed = AcaFoundryAccessConfig(resources=("res",), expose_identity=True)
+    assert foundry_identity_settings(exposed) is None
 
 
 def test_merge_keeps_the_configured_policy_after_the_foundry_rules() -> None:

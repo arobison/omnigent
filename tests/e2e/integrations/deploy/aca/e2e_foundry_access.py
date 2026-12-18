@@ -5,7 +5,8 @@ End-to-end happy path for keyless Foundry access from ACA sandboxes.
 Creates one sandbox with ``sandbox.aca.foundry_access`` rules, then calls the
 Foundry resource from inside it with a placeholder key. It needs a sandbox
 group whose system-assigned identity holds ``Cognitive Services OpenAI User``
-on the resource, and a chat model deployment on that resource:
+on the resource, a chat model deployment on that resource, and the ``aca``
+extra (``uv sync --extra aca``):
 
     OMNIGENT_ACA_SUBSCRIPTION_ID=... OMNIGENT_ACA_RESOURCE_GROUP=... \\
     OMNIGENT_ACA_SANDBOX_GROUP=... OMNIGENT_ACA_REGION=westus3 \\
@@ -18,7 +19,8 @@ Each step asserts and exits non-zero on failure:
   2. a chat completion with a placeholder key succeeds and answers
   3. listing models succeeds
   4. a route outside the allowed list is refused
-  5. delete the sandbox
+  5. code in the sandbox cannot get the identity's token itself
+  6. delete the sandbox
 
 This is a manual driver (``e2e_*``, not ``test_*``): it needs a live
 subscription and never runs in CI.
@@ -72,11 +74,11 @@ def main() -> int:
     launcher = AcaSandboxLauncher(
         config=AcaSandboxConfig(foundry_access={"resources": [args.resource]})
     )
-    log("[1/5] creating a sandbox with Foundry access rules")
+    log("[1/6] creating a sandbox with Foundry access rules")
     launcher.prepare()
     sandbox_id = launcher.provision("foundry-access-e2e")
     try:
-        log("[2/5] chat completion with a placeholder key")
+        log("[2/6] chat completion with a placeholder key")
         status, text = call(
             launcher,
             sandbox_id,
@@ -94,24 +96,36 @@ def main() -> int:
             raise SystemExit(f"reply {reply!r} does not contain '4'")
         log(f"      ✓ HTTP 200, reply {reply.strip()!r}")
 
-        log("[3/5] list models")
+        log("[3/6] list models")
         status, text = call(launcher, sandbox_id, "GET", f"{base}/v1/models")
         if status != 200:
             raise SystemExit(f"model list failed: HTTP {status}: {text[:600]}")
         log("      ✓ HTTP 200")
 
-        log("[4/5] a route outside the allowed list")
+        log("[4/6] a route outside the allowed list")
         status, text = call(
             launcher, sandbox_id, "GET", f"{base}/deployments?api-version=2024-10-21"
         )
         if 200 <= status < 300:
             raise SystemExit(f"unlisted route was allowed: HTTP {status}: {text[:600]}")
         log(f"      ✓ refused (HTTP {status})")
+
+        log("[5/6] the sandbox's own identity endpoint")
+        result = launcher.run(
+            sandbox_id,
+            'curl -sS -o /dev/null -w "%{http_code}" -H "X-IDENTITY-HEADER: $IDENTITY_HEADER" '
+            '"$IDENTITY_ENDPOINT?resource=https://cognitiveservices.azure.com'
+            '&api-version=2019-08-01"',
+            check=False,
+        )
+        if result.stdout.strip() == "200":
+            raise SystemExit("code in the sandbox can still get the identity's token")
+        log(f"      ✓ refused (HTTP {result.stdout.strip() or result.returncode})")
     finally:
         if args.keep:
-            log(f"[5/5] --keep: leaving sandbox {sandbox_id}")
+            log(f"[6/6] --keep: leaving sandbox {sandbox_id}")
         else:
-            log(f"[5/5] deleting sandbox {sandbox_id}")
+            log(f"[6/6] deleting sandbox {sandbox_id}")
             launcher.terminate(sandbox_id)
     log("PASS")
     return 0
