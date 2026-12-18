@@ -308,6 +308,29 @@ def configure_host_gh(server_url: str, host_id: str) -> bool:
     return _apply_host_gh(_fetch(server_url, host_id, token))
 
 
+def read_host_gh_token() -> str | None:
+    """Return the session owner's GitHub token that host startup wrote for gh.
+
+    Runners in a managed sandbox don't hold the launch token, so they can't call
+    the broker themselves. They read the owner's token from gh's ``hosts.yml``,
+    which :func:`configure_host_gh` writes and :func:`start_host_gh_refresh`
+    keeps fresh. Sandbox-only: outside a managed sandbox ``hosts.yml`` belongs to
+    the developer, not to a session owner.
+
+    :returns: The ``github.com`` ``oauth_token``, or ``None`` outside a sandbox
+        or when the owner hasn't linked GitHub.
+    """
+    if not _in_sandbox():
+        return None
+    try:
+        loaded = yaml.safe_load((_gh_config_dir() / "hosts.yml").read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    entry = loaded.get("github.com") if isinstance(loaded, dict) else None
+    token = entry.get("oauth_token") if isinstance(entry, dict) else None
+    return token.strip() if isinstance(token, str) and token.strip() else None
+
+
 def _apply_host_gh(data: dict | None) -> bool:
     """Write one broker response into gh's ``hosts.yml``; ``False`` unless connected."""
     if not data or not data.get("connected") or not data.get("token"):
