@@ -101,6 +101,7 @@ server, so a deployment can keep the block out of its config file:
 | `auto_suspend_s` | — | `1800` |
 | `env` | `OMNIGENT_ACA_SANDBOX_ENV` (comma-separated) | none |
 | `egress_policy` | — | unrestricted egress |
+| `foundry_access` | — | none |
 | `vnet_connection` | — | none |
 
 `token_scope` exists because the preview SDK and the published REST spec name
@@ -131,29 +132,63 @@ starts with a fresh launch token.
 `env` copies server environment variables into the sandbox at creation. ACA
 returns a sandbox's environment to anyone who can read the sandbox, so prefer an
 egress policy that injects credentials at the network layer. `egress_policy` is
-passed to ACA unchanged; see the ACA egress documentation for its schema. For
-example, this policy denies other egress and adds a managed-identity token to
-requests for an Azure AI Foundry endpoint:
+passed to ACA unchanged; see the ACA egress documentation for its schema.
+
+### Keyless Microsoft Foundry access
+
+`foundry_access` builds the egress rules for a Microsoft Foundry resource, so no
+model key is stored in the sandbox. ACA's egress proxy sets `Authorization` to a
+token for the sandbox group's managed identity on a short list of inference
+routes, removes any `api-key` header, and denies every other path on the
+resource's hosts:
 
 ```yaml
-    egress_policy:
-      defaultAction: Deny
-      rules:
-        - name: foundry
-          match: {host: my-foundry.services.ai.azure.com, scheme: https}
-          action:
-            type: Transform
-            headers:
-              - operation: Set
-                name: Authorization
-                valueRef:
-                  managedIdentityRef:
-                    resource: https://cognitiveservices.azure.com
-                    format: "Bearer {value}"
+    foundry_access:
+      resources: [my-foundry]          # Foundry resource names
+      apis: [openai]                   # default; add anthropic for Claude
+      identity: system                 # or a user-assigned identity's ARM resource id
+      expose_identity: false           # default: code in the sandbox can't get its token
 ```
 
-Pointing a harness at that endpoint is separate harness configuration
-(`sandbox.host_config`).
+| `apis` entry | Routes that get a token | Hosts | Role for the group identity |
+| --- | --- | --- | --- |
+| `openai` | `POST /openai/v1/responses`, `POST /openai/v1/chat/completions`, `GET /openai/v1/models` | `<resource>.openai.azure.com`, `.services.ai.azure.com`, `.cognitiveservices.azure.com` | Cognitive Services OpenAI User |
+| `anthropic` | `POST /anthropic/v1/messages` | `<resource>.services.ai.azure.com` | Cognitive Services User |
+
+Give the group an identity and the role, scoped to the Foundry resource. The
+`aca` CLI reads the group's location from `ACA_SUBSCRIPTION`,
+`ACA_RESOURCE_GROUP` and `ACA_REGION`, and prints the identity's principal id:
+
+```bash
+aca sandboxgroup identity assign --group omnigent --system-assigned
+az role assignment create --assignee-object-id <principal id> \
+  --assignee-principal-type ServicePrincipal \
+  --role "Cognitive Services OpenAI User" --scope <Foundry resource id>
+```
+
+The rules go ahead of any `egress_policy` rules, because the first matching rule
+wins, and they need `trafficInspection: Full` (the ACA default). Without an
+`egress_policy`, other egress stays open.
+
+The harness in the sandbox still needs an endpoint and a credential to send.
+Configure it in `sandbox.host_config` with a placeholder key, which the proxy
+replaces. For example, an OpenAI-compatible gateway entry:
+
+```yaml
+  host_config:
+    providers:
+      foundry:
+        kind: gateway
+        openai:
+          base_url: https://my-foundry.openai.azure.com/openai/v1
+          api_key: placeholder-replaced-by-egress
+```
+
+By default each sandbox is also created with that identity unavailable inside
+it (`identitySettings` with lifecycle `none`): the platform's identity endpoint
+refuses code in the sandbox, while the egress proxy still adds the token. Set
+`expose_identity: true` only if code in the sandbox must sign in with the same
+identity itself. Either way, scope the role to the one Foundry resource.
 
 ## Verify
 
@@ -168,6 +203,12 @@ python -m tests.e2e.integrations.deploy.aca.e2e_managed --server https://omnigen
 
 It checks that a launched sandbox registers, answers a turn, survives a suspend
 and resume with its workspace, and is deleted with the session.
+
+To check `foundry_access` on its own, without a server, run
+`python -m tests.e2e.integrations.deploy.aca.e2e_foundry_access --resource
+my-foundry --deployment <chat deployment>`. It creates a sandbox with the rules,
+calls the resource with a placeholder key, and checks that an unlisted route is
+refused and that code in the sandbox cannot get the identity's token.
 
 ## Troubleshooting
 

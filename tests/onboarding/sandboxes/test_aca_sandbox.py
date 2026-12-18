@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 import omnigent.onboarding.sandboxes.aca_sandbox as aca_mod
+from omnigent.onboarding.sandboxes.aca_foundry_egress import foundry_egress_rules
 from omnigent.onboarding.sandboxes.aca_sandbox import (
     API_VERSION,
     DEFAULT_AUTO_SUSPEND_S,
@@ -245,6 +246,39 @@ def test_token_scope_is_configurable() -> None:
 
     launcher.provision("managed-1")
     assert set(credential.scopes) == {"https://management.azuredevcompute.io/.default"}
+
+
+def test_foundry_access_rules_go_ahead_of_the_configured_egress_policy() -> None:
+    plane = _FakeDataPlane()
+    own_rule = {"name": "git", "match": {"host": "github.com"}, "action": {"type": "Allow"}}
+    launcher = _launcher(
+        plane,
+        disk_image_id="img-1",
+        egress_policy={"defaultAction": "Deny", "rules": [own_rule]},
+        foundry_access={"resources": ["my-foundry"]},
+    )
+    launcher.prepare()
+    sandbox_id = launcher.provision("managed-1")
+
+    body = plane.sandboxes[sandbox_id]["body"]
+    assert body["identitySettings"] == [{"identity": "system", "lifecycle": "none"}]
+    policy = body["egressPolicy"]
+    assert policy["defaultAction"] == "Deny"
+    assert policy["rules"] == [
+        *foundry_egress_rules(launcher._config.foundry_access),  # type: ignore[arg-type]
+        own_rule,
+    ]
+
+
+def test_prepare_rejects_foundry_access_without_full_inspection() -> None:
+    launcher = _launcher(
+        _FakeDataPlane(),
+        disk_image_id="img-1",
+        egress_policy={"defaultAction": "Deny", "trafficInspection": "Partial"},
+        foundry_access={"resources": ["my-foundry"]},
+    )
+    with pytest.raises(click.ClickException, match="trafficInspection Full"):
+        launcher.prepare()
 
 
 def test_provision_deletes_a_sandbox_that_fails_to_start() -> None:
