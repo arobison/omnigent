@@ -154,11 +154,14 @@ resource's hosts:
 | `openai` | `POST /openai/v1/responses`, `POST /openai/v1/chat/completions`, `GET /openai/v1/models` | `<resource>.openai.azure.com`, `.services.ai.azure.com`, `.cognitiveservices.azure.com` | Cognitive Services OpenAI User |
 | `anthropic` | `POST /anthropic/v1/messages` | `<resource>.services.ai.azure.com` | Cognitive Services User |
 
-Give the group an identity and the role, scoped to the Foundry resource:
+Give the group an identity and the role, scoped to the Foundry resource. The
+`aca` CLI reads the group's location from `ACA_SUBSCRIPTION`,
+`ACA_RESOURCE_GROUP` and `ACA_REGION`, and prints the identity's principal id:
 
 ```bash
-aca sandboxgroup identity assign --name omnigent -g omnigent-sandboxes --system-assigned
-az role assignment create --assignee <group identity principal id> \
+aca sandboxgroup identity assign --group omnigent --system-assigned
+az role assignment create --assignee-object-id <principal id> \
+  --assignee-principal-type ServicePrincipal \
   --role "Cognitive Services OpenAI User" --scope <Foundry resource id>
 ```
 
