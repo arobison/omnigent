@@ -79,8 +79,22 @@ def _rows(models: list[Any]) -> list[dict[str, object]]:
         # A session without a pinned model gets "auto"; the picker labels the default from this.
         if model_id == _COPILOT_DEFAULT_MODEL:
             row["isDefault"] = True
+        # Per-model effort levels, in the shared native-catalog shape the picker reads.
+        efforts = getattr(model, "supported_reasoning_efforts", None) or []
+        supported = [effort for effort in efforts if isinstance(effort, str) and effort]
+        if supported:
+            row["supportedReasoningEfforts"] = [{"reasoningEffort": e} for e in supported]
+        default_effort = getattr(model, "default_reasoning_effort", None)
+        if isinstance(default_effort, str) and default_effort in supported:
+            row["defaultReasoningEffort"] = default_effort
         rows.append(row)
     return rows
+
+
+MISSING_SDK_REASON = (
+    "Listing Copilot models needs the GitHub Copilot SDK on the host; "
+    "install Omnigent with the 'copilot' extra."
+)
 
 
 async def _list_with_client(token: str | None, host: str | None) -> list[dict[str, object]]:
@@ -116,15 +130,16 @@ def _rejection(kind: str, exc: BaseException) -> str | None:
 
 
 async def copilot_model_listing() -> tuple[list[dict[str, object]] | None, str | None]:
-    """Return ``(rows, None)``, or ``(None, reason)`` when Copilot refused the credential.
+    """Return ``(rows, None)``, or ``(None, reason)`` when the SDK is missing or Copilot
+    refused the credential.
 
     Other failures return ``(None, None)``.
     """
     from omnigent.models import model_catalog_store
 
-    # Without the optional SDK the harness itself is unavailable; fail quietly.
+    # copilot-native runs on the CLI alone, so name the missing SDK instead of a bare failure.
     if "copilot" not in sys.modules and importlib.util.find_spec("copilot") is None:
-        return None, None
+        return None, MISSING_SDK_REASON
     kind = "unknown"
     fingerprint: str | None = None
     try:
