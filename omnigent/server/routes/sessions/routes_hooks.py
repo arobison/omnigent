@@ -521,9 +521,9 @@ def register_hooks_routes(
         session_id: str,
     ) -> Response:
         """
-        Claude Code ``PermissionRequest`` HTTP hook endpoint, also used by Kimi and Devin.
+        Claude Code ``PermissionRequest`` HTTP hook endpoint, also used by Kimi, Devin and Copilot.
 
-        Kimi and Devin identify callbacks with namespaced elicitation ids. Reject a
+        Kimi, Devin and Copilot identify callbacks with namespaced elicitation ids. Reject a
         callback targeting a different known native harness before publishing
         a card; legacy sessions without native metadata retain compatibility.
 
@@ -619,7 +619,7 @@ def register_hooks_routes(
         elicitation_id = _client_supplied_hook_elicitation_id(payload, session_id)
         hook_vendor = "claude"
         if elicitation_id:
-            for vendor in ("kimi", "devin"):
+            for vendor in ("kimi", "devin", "copilot"):
                 if elicitation_id.startswith(f"elicit_{vendor}_"):
                     hook_vendor = vendor
                     break

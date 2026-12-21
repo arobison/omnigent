@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -274,6 +275,69 @@ def write_mcp_config(
     tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, path)
     return path
+
+
+# ---------------------------------------------------------------------------
+# Tool approvals — a session-only plugin carrying a permissionRequest hook.
+# ---------------------------------------------------------------------------
+
+_APPROVAL_PLUGIN_DIR = "copilot-plugin"
+_APPROVAL_HOOK_ENTRY = "copilot_hook_entry.py"
+_APPROVAL_HOOK_WRAPPER = "copilot_hook.sh"
+#: Copilot's hook timeout. It matches the hook's own wait for a web answer, so
+#: an unanswered card falls back to Copilot's terminal prompt, never a denial.
+APPROVAL_HOOK_TIMEOUT_S = 86_400
+
+
+def write_approval_plugin(bridge_dir: Path, *, server_url: str, session_id: str) -> Path:
+    """Write the plugin that routes Copilot's tool approvals to the web UI.
+
+    Copilot loads it through ``--plugin-dir``, so neither the workspace nor
+    ``~/.copilot`` changes. Its ``permissionRequest`` hook runs a ``0o700``
+    wrapper that carries a one-shot Omnigent bearer.
+
+    :param bridge_dir: Per-session bridge directory.
+    :param server_url: Omnigent server base URL the hook posts to.
+    :param session_id: Omnigent session id.
+    :returns: The plugin directory to pass to ``--plugin-dir``.
+    """
+    from omnigent.native.native_policy_hook import policy_hook_wrapper_script
+
+    _ensure_secure_bridge_dir(bridge_dir)
+    entry = bridge_dir / _APPROVAL_HOOK_ENTRY
+    entry.write_text(
+        "import sys\nfrom omnigent.harnesses.copilot_native.hook import main\nsys.exit(main())\n",
+        encoding="utf-8",
+    )
+    wrapper = bridge_dir / _APPROVAL_HOOK_WRAPPER
+    wrapper.write_text(
+        policy_hook_wrapper_script(server_url, session_id, str(entry)), encoding="utf-8"
+    )
+    os.chmod(wrapper, 0o700)
+
+    plugin_dir = bridge_dir / _APPROVAL_PLUGIN_DIR
+    _ensure_dir(plugin_dir)
+    manifest = {
+        "name": "omnigent-approvals",
+        "description": "Routes Copilot tool approvals to the Omnigent web UI.",
+    }
+    hooks = {
+        "version": 1,
+        "hooks": {
+            "permissionRequest": [
+                {
+                    "type": "command",
+                    "bash": shlex.quote(str(wrapper)),
+                    "timeoutSec": APPROVAL_HOOK_TIMEOUT_S,
+                }
+            ]
+        },
+    }
+    (plugin_dir / "plugin.json").write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
+    (plugin_dir / "hooks.json").write_text(json.dumps(hooks, indent=2) + "\n", encoding="utf-8")
+    return plugin_dir
 
 
 # ---------------------------------------------------------------------------
