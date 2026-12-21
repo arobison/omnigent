@@ -47,6 +47,11 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from omnigent.host.identity import HOST_ID_ENV_VAR, HOST_NAME_ENV_VAR, HOST_TOKEN_ENV_VAR
+from omnigent.onboarding.sandboxes.aca_foundry_egress import (
+    AcaFoundryAccessConfig,
+    foundry_identity_settings,
+    merge_foundry_egress,
+)
 from omnigent.onboarding.sandboxes.base import (
     DEFAULT_HOST_IMAGE,
     STOP_PRESERVED_HOST_SCRIPT,
@@ -164,6 +169,9 @@ class AcaSandboxConfig(BaseModel):
     :param auto_suspend_s: Idle seconds before ACA suspends the sandbox.
     :param env: Server environment variable names copied into each sandbox.
     :param egress_policy: Raw ``egressPolicy`` object passed to sandbox create.
+    :param foundry_access: Keyless Microsoft Foundry access: egress rules that
+        add the group's managed-identity token on Foundry inference routes, and
+        the identity hidden from code in the sandbox.
     :param vnet_connection: Name of the sandbox group's VNet connection.
     """
 
@@ -185,6 +193,7 @@ class AcaSandboxConfig(BaseModel):
     auto_suspend_s: int | None = Field(default=None, gt=0)
     env: tuple[_EnvName, ...] | None = None
     egress_policy: dict[str, Any] | None = None
+    foundry_access: AcaFoundryAccessConfig | None = None
     vnet_connection: str | None = Field(default=None, min_length=1)
 
 
@@ -453,6 +462,15 @@ class AcaSandboxLauncher(ExecModelHostLauncher):
             resolved[name] = value
         return resolved
 
+    def _egress_policy(self) -> dict[str, Any] | None:
+        """Return the sandbox ``egressPolicy``, with any Foundry access rules first."""
+        if self._config.foundry_access is None:
+            return self._config.egress_policy
+        try:
+            return merge_foundry_egress(self._config.foundry_access, self._config.egress_policy)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+
     def _aca(self) -> _AcaClient:
         if self._client is None:
             subscription = self._required(
@@ -504,6 +522,7 @@ class AcaSandboxLauncher(ExecModelHostLauncher):
                 "outbound tunnel when it decides a sandbox is idle."
             )
         self._resolve_sandbox_env()
+        self._egress_policy()
         self._aca()
         self._disk_image_id = self._resolve_disk_image()
 
@@ -615,8 +634,13 @@ class AcaSandboxLauncher(ExecModelHostLauncher):
         env = self._resolve_sandbox_env()
         if env:
             body["environment"] = env
-        if self._config.egress_policy is not None:
-            body["egressPolicy"] = self._config.egress_policy
+        egress_policy = self._egress_policy()
+        if egress_policy is not None:
+            body["egressPolicy"] = egress_policy
+        if self._config.foundry_access is not None:
+            identity_settings = foundry_identity_settings(self._config.foundry_access)
+            if identity_settings is not None:
+                body["identitySettings"] = identity_settings
         if self._config.vnet_connection:
             body["vnetConnectionName"] = self._config.vnet_connection
         click.echo(f"▸ Creating ACA sandbox for '{name}'")
