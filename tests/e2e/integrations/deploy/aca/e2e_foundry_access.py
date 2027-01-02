@@ -34,6 +34,7 @@ import shlex
 import sys
 
 from omnigent.onboarding.sandboxes.aca_sandbox import AcaSandboxConfig, AcaSandboxLauncher
+from omnigent.server.feature_flags import Feature, FeatureFlags, serve_feature_flags
 
 _PLACEHOLDER_KEY = "placeholder-replaced-by-egress"
 
@@ -70,6 +71,9 @@ def main() -> int:
     parser.add_argument("--keep", action="store_true", help="Leave the sandbox running")
     args = parser.parse_args()
     base = f"https://{args.resource}.openai.azure.com/openai"
+    # The driver launches outside a server, so it turns the provider's gate on itself.
+    enabled = FeatureFlags(frozenset({Feature.ACA_SANDBOXES}))
+    serve_feature_flags(lambda: enabled)
 
     launcher = AcaSandboxLauncher(
         config=AcaSandboxConfig(foundry_access={"resources": [args.resource]})
